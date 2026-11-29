@@ -1,6 +1,7 @@
 import { useNetworkStore } from "../../store/networkStore";
 import { ComparisonPanel } from "../comparison/ComparisonPanel";
 import { RoutingComparisonPanel } from "../comparison/RoutingComparisonPanel";
+import { GeneratorForm } from "../generator/GeneratorForm";
 import { DataToolbar } from "../data/DataToolbar";
 import { AlgorithmSelector } from "../results/AlgorithmSelector";
 import { ModeSelector } from "../results/ModeSelector";
@@ -16,6 +17,7 @@ export function SidePanel() {
     <aside className="flex w-full min-w-0 flex-col gap-4">
       <ModeSelector />
       <DataToolbar />
+      <GeneratorForm />
       <AlgorithmSelector />
       <ResultsPanel />
       {mode === "layer3" && <RoutePanel />}

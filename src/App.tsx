@@ -1,6 +1,7 @@
 import "@xyflow/react/dist/style.css";
 
 import { NetworkEditor } from "./ui/editor/NetworkEditor";
+import { DeviceProfilePanel } from "./ui/panels/DeviceProfilePanel";
 import { SidePanel } from "./ui/panels/SidePanel";
 
 function App() {
@@ -24,6 +25,9 @@ function App() {
 
         <div className="w-full shrink-0 lg:sticky lg:top-5 lg:max-h-[calc(100vh-7rem)] lg:w-97.5 lg:overflow-y-auto lg:scrollbar-none lg:[&::-webkit-scrollbar]:hidden xl:w-105">
           <SidePanel />
+          <div className="mt-4">
+            <DeviceProfilePanel />
+          </div>
         </div>
       </main>
     </div>

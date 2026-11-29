@@ -45,6 +45,7 @@ export function NetworkEditor() {
   const selectedRouterId = useNetworkStore((s) => s.selectedRouterId);
   const packet = useNetworkStore((s) => s.packet);
   const selectRouter = useNetworkStore((s) => s.selectRouter);
+  const selectDevice = useNetworkStore((s) => s.selectDevice);
 
   const moveDevice = useNetworkStore((s) => s.moveDevice);
   const renameDevice = useNetworkStore((s) => s.renameDevice);
@@ -208,9 +209,10 @@ export function NetworkEditor() {
     (_event: unknown, node: EditorNode) => {
       if (node.type !== "switchNode") return;
       const device = network.devices.find((d) => d.id === node.id);
+      if (device) selectDevice(device.id);
       if (device?.kind === "router") selectRouter(device.id);
     },
-    [network.devices, selectRouter]
+    [network.devices, selectRouter, selectDevice]
   );
 
   const handleSelectionChange = useCallback(
@@ -259,6 +261,7 @@ export function NetworkEditor() {
           edgeTypes={edgeTypes}
           onNodesChange={handleNodesChange}
           onNodeClick={handleNodeClick}
+          onPaneClick={() => selectDevice(null)}
           onConnect={handleConnect}
           onSelectionChange={handleSelectionChange}
           onNodesDelete={(deleted) => deleted.forEach((n) => removeDevice(n.id))}

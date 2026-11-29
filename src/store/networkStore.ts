@@ -16,6 +16,7 @@ import {
   type OpResult,
 } from "../core/model/networkOps";
 import { networkForLayer } from "../core/utils/layers";
+import { layoutNetwork } from "../core/utils/layout";
 import { IDLE_PACKET, advanceProgress, type PacketState } from "../core/utils/packetAnimation";
 import { getRoutePath } from "../core/utils/routing";
 import { validateNetwork } from "../core/validation/validator";
@@ -27,6 +28,7 @@ export interface NetworkState {
   startNodeId: string | null;
   destinationId: string | null;
   selectedRouterId: string | null;
+  selectedDeviceId: string | null;
   result: AlgorithmResult | null;
   packet: PacketState;
   stepIndex: number | null;
@@ -39,6 +41,7 @@ export interface NetworkState {
   removeDevice: (id: string) => string | null;
   moveDevice: (id: string, position: Position) => string | null;
   renameDevice: (id: string, label: string) => string | null;
+  autoLayout: () => void;
   addLink: (source: string, target: string, cost: number) => string | null;
   removeLink: (id: string) => string | null;
   updateLinkCost: (id: string, cost: number) => string | null;
@@ -48,6 +51,8 @@ export interface NetworkState {
   setStartNode: (id: string | null) => void;
   setDestination: (id: string | null) => void;
   selectRouter: (id: string | null) => void;
+  selectDevice: (id: string | null) => void;
+  updateDevice: (id: string, patch: DeviceProfilePatch) => void;
   runSelectedAlgorithm: () => void;
   clearResult: () => void;
 
@@ -62,6 +67,13 @@ export interface NetworkState {
   previousStep: () => void;
   showFinal: () => void;
   clearError: () => void;
+}
+
+/** Campos de perfil de fabricante (fase 6) que se pueden editar en un dispositivo. */
+export interface DeviceProfilePatch {
+  vendor: string;
+  model: string;
+  stpPriority: number | undefined;
 }
 
 const RESET_RESULT = { result: null, stepIndex: null, packet: IDLE_PACKET } as const;
@@ -88,6 +100,7 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
     startNodeId: null,
     destinationId: null,
     selectedRouterId: null,
+    selectedDeviceId: null,
     result: null,
     packet: IDLE_PACKET,
     stepIndex: null,
@@ -99,6 +112,7 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
         startNodeId: null,
         destinationId: null,
         selectedRouterId: null,
+        selectedDeviceId: null,
         ...RESET_RESULT,
         lastError: null,
       }),
@@ -109,6 +123,7 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
         startNodeId: null,
         destinationId: null,
         selectedRouterId: null,
+        selectedDeviceId: null,
         ...RESET_RESULT,
         lastError: null,
       }),
@@ -122,12 +137,14 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
         if (s.startNodeId === id) set({ startNodeId: null });
         if (s.destinationId === id) set({ destinationId: null });
         if (s.selectedRouterId === id) set({ selectedRouterId: null });
+        if (s.selectedDeviceId === id) set({ selectedDeviceId: null });
       }
       return r.error;
     },
 
     moveDevice: (id, position) => applyCosmetic((n) => opMoveDevice(n, id, position)).error,
     renameDevice: (id, label) => applyCosmetic((n) => opRenameDevice(n, id, label)).error,
+    autoLayout: () => set({ network: layoutNetwork(get().network) }),
 
     addLink: (source, target, cost) =>
       applyStructural((n) => opAddLink(n, source, target, cost)).error,
@@ -158,6 +175,16 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
 
     setDestination: (id) => set({ destinationId: id, packet: { ...IDLE_PACKET, speed: get().packet.speed } }),
     selectRouter: (id) => set({ selectedRouterId: id }),
+    selectDevice: (id) => set({ selectedDeviceId: id }),
+
+    // Perfil de fabricante: no cambia la estructura de la red, así que NO borra el resultado.
+    updateDevice: (id, patch) =>
+      set((s) => ({
+        network: {
+          ...s.network,
+          devices: s.network.devices.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+        },
+      })),
 
     runSelectedAlgorithm: () => {
       const { network, selectedAlgorithmId, startNodeId } = get();
@@ -199,7 +226,6 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
       const { network, result, destinationId, packet } = get();
       const route = getRoutePath(network, result, destinationId);
       if (!route || route.hops.length === 0) return;
-      // si ya había llegado, vuelve a salir desde el origen
       const progress = packet.status === "finished" ? 0 : packet.progress;
       set({ packet: { ...packet, status: "playing", progress } });
     },
@@ -251,8 +277,6 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
   };
 });
 
-// Guarda la red en localStorage (con una pausa corta para no escribir en cada
-// pixel mientras se arrastra un nodo).
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 useNetworkStore.subscribe((state, previous) => {
   if (state.network === previous.network) return;

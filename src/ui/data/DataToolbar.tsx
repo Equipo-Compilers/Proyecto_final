@@ -25,6 +25,7 @@ export function DataToolbar() {
   const mode = useNetworkStore((s) => s.analysisMode);
   const setNetwork = useNetworkStore((s) => s.setNetwork);
   const clearNetwork = useNetworkStore((s) => s.clearNetwork);
+  const autoLayout = useNetworkStore((s) => s.autoLayout);
 
   const examples = getExamplesForMode(mode);
   const deviceName = mode === "layer3" ? "routers" : "switches";
@@ -53,7 +54,7 @@ export function DataToolbar() {
     } catch {
       setMessage({ kind: "error", text: "No se pudo leer el archivo." });
     }
-    input.value = ""; // permite volver a elegir el mismo archivo
+    input.value = "";
   };
 
   const onExample = (e: ChangeEvent<HTMLSelectElement>) => {
@@ -84,6 +85,11 @@ export function DataToolbar() {
 
   const onRandomSizeChange = (e: ChangeEvent<HTMLInputElement>) => {
     setRandomSize(Number(e.target.value));
+  };
+
+  const onLayout = () => {
+    autoLayout();
+    setMessage({ kind: "ok", text: "Dispositivos reacomodados por capas." });
   };
 
   const onClear = () => {
@@ -140,6 +146,14 @@ export function DataToolbar() {
           Importar JSON
           <input type="file" accept=".json,application/json" onChange={onImport} className="hidden" />
         </label>
+        <button
+          type="button"
+          onClick={onLayout}
+          disabled={network.devices.length === 0}
+          className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-40`}
+        >
+          Ordenar
+        </button>
         <button type="button" onClick={onClear} className={buttonClass}>
           Limpiar
         </button>
