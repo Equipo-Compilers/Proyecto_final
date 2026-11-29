@@ -29,6 +29,9 @@ export interface Device {
   label: string;
   position: Position;
   status: ElementStatus;
+  vendor?: string;
+  model?: string;
+  stpPriority?: number;
 }
 
 export interface Link {
@@ -37,6 +40,7 @@ export interface Link {
   target: string;
   cost: number;
   status: ElementStatus;
+  speedMbps?: number;
 }
 
 export interface Network {

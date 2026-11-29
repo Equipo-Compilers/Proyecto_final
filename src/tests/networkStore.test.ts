@@ -175,7 +175,7 @@ describe("ejecutar", () => {
 describe("paso a paso", () => {
   beforeEach(() => {
     store().setNetwork(five);
-    store().runSelectedAlgorithm(); // Kruskal: 7 pasos
+    store().runSelectedAlgorithm();
   });
 
   it("sin resultado no hace nada", () => {
@@ -259,7 +259,7 @@ describe("modo de análisis (capa 2 / capa 3)", () => {
   });
 
   it("capa 3 sin routers da un error claro", () => {
-    store().setNetwork(five); // solo switches
+    store().setNetwork(five);
     store().setAnalysisMode("layer3");
     store().runSelectedAlgorithm();
     expect(store().result).toBeNull();
@@ -376,7 +376,7 @@ describe("animación del paquete (F2-8)", () => {
   });
 
   it("avanza con tickPacket y llega al destino", () => {
-    preparar("R5"); // 3 saltos = 3 s a velocidad 1
+    preparar("R5");
     store().playPacket();
     expect(store().packet.status).toBe("playing");
     store().tickPacket(1500);
@@ -447,5 +447,26 @@ describe("animación del paquete (F2-8)", () => {
     preparar("R5");
     store().tickPacket(1000);
     expect(store().packet.progress).toBe(0);
+  });
+});
+
+describe("acomodo automático (F5-6)", () => {
+  it("reacomoda los dispositivos y conserva el resultado y la red", () => {
+    store().setNetwork(ROUTING_EXAMPLE_NETWORKS[0].network);
+    store().selectAlgorithm("dijkstra");
+    store().setStartNode("R1");
+    store().runSelectedAlgorithm();
+    const antes = store().network;
+    store().autoLayout();
+    const despues = store().network;
+    expect(despues.links).toEqual(antes.links);
+    expect(despues.devices.map((d) => d.id)).toEqual(antes.devices.map((d) => d.id));
+    expect(JSON.stringify(despues.devices.map((d) => d.position)) === JSON.stringify(antes.devices.map((d) => d.position))).toBe(false);
+    expect(store().result === null).toBe(false);
+  });
+
+  it("con la red vacía no hace nada raro", () => {
+    store().autoLayout();
+    expect(store().network.devices).toHaveLength(0);
   });
 });
