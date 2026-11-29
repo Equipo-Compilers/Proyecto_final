@@ -18,6 +18,7 @@ import {
   type TopologyPattern,
   type TopologyTemplate,
 } from "../../core/generator/topologyGenerator";
+import type { Network, Position } from "../../core/model/network";
 import { useNetworkStore } from "../../store/networkStore";
 
 interface FormState {
@@ -33,7 +34,14 @@ interface FormState {
   costMode: CostMode;
 }
 
-type NumericField = "routers" | "switches" | "pcs" | "servers" | "accessPoints" | "portsPerSwitch" | "seed";
+type NumericField =
+  | "routers"
+  | "switches"
+  | "pcs"
+  | "servers"
+  | "accessPoints"
+  | "portsPerSwitch"
+  | "seed";
 
 const INITIAL: FormState = {
   routers: String(DEFAULT_TOPOLOGY_OPTIONS.routers),
@@ -95,6 +103,109 @@ function toOptions(form: FormState): TopologyOptions {
   };
 }
 
+/** Acomoda visualmente los nodos según el patrón elegido (estrella, anillo, malla o jerárquico). */
+function applyPatternLayout(network: Network, pattern: string): Network {
+  const core = network.devices.filter((d) => d.kind === "router" || d.kind === "switch");
+  const endpoints = network.devices.filter((d) => d.kind !== "router" && d.kind !== "switch");
+
+  if (core.length === 0) return network;
+
+  const isStar = pattern === "star";
+  const isRadial = pattern === "ring" || pattern === "partialMesh" || pattern === "mesh";
+
+  if (!isStar && !isRadial) {
+    return network;
+  }
+
+  const cx = 480;
+  const cy = 320;
+  const positions = new Map<string, Position>();
+  const coreIds = new Set(core.map((c) => c.id));
+
+  if (isStar) {
+    const degree = new Map<string, number>();
+    core.forEach((c) => degree.set(c.id, 0));
+    for (const link of network.links) {
+      if (coreIds.has(link.source)) degree.set(link.source, (degree.get(link.source) ?? 0) + 1);
+      if (coreIds.has(link.target)) degree.set(link.target, (degree.get(link.target) ?? 0) + 1);
+    }
+
+    const sorted = [...core].sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0));
+    const hub = sorted[0];
+    const satellites = sorted.slice(1);
+
+    positions.set(hub.id, { x: cx, y: cy });
+
+    if (satellites.length > 0) {
+      const radius = Math.max(175, satellites.length * 34);
+      satellites.forEach((sat, idx) => {
+        const angle = (2 * Math.PI * idx) / satellites.length - Math.PI / 2;
+        positions.set(sat.id, {
+          x: Math.round(cx + radius * Math.cos(angle)),
+          y: Math.round(cy + radius * Math.sin(angle)),
+        });
+      });
+    }
+  } else {
+    const radius = core.length === 1 ? 0 : Math.max(170, core.length * 36);
+    core.forEach((node, idx) => {
+      const angle = (2 * Math.PI * idx) / core.length - Math.PI / 2;
+      positions.set(node.id, {
+        x: Math.round(cx + radius * Math.cos(angle)),
+        y: Math.round(cy + radius * Math.sin(angle)),
+      });
+    });
+  }
+
+  const childrenByCore = new Map<string, string[]>();
+  const orphans: string[] = [];
+
+  for (const ep of endpoints) {
+    const link = network.links.find(
+      (l) =>
+        (l.source === ep.id && coreIds.has(l.target)) ||
+        (l.target === ep.id && coreIds.has(l.source))
+    );
+    if (!link) {
+      orphans.push(ep.id);
+      continue;
+    }
+    const parentId = link.source === ep.id ? link.target : link.source;
+    const list = childrenByCore.get(parentId) ?? [];
+    list.push(ep.id);
+    childrenByCore.set(parentId, list);
+  }
+
+  for (const [parentId, childIds] of childrenByCore.entries()) {
+    const pPos = positions.get(parentId) ?? { x: cx, y: cy };
+    const isCenter = pPos.x === cx && pPos.y === cy;
+    const baseAngle = isCenter ? Math.PI / 2 : Math.atan2(pPos.y - cy, pPos.x - cx);
+    const spread = Math.min(Math.PI * 0.7, Math.max(0, childIds.length - 1) * 0.3);
+
+    childIds.forEach((childId, idx) => {
+      const offset =
+        childIds.length === 1 ? 0 : -spread / 2 + (spread * idx) / (childIds.length - 1);
+      const angle = baseAngle + offset;
+      positions.set(childId, {
+        x: Math.round(pPos.x + 135 * Math.cos(angle)),
+        y: Math.round(pPos.y + 135 * Math.sin(angle)),
+      });
+    });
+  }
+
+  orphans.forEach((id, idx) => {
+    positions.set(id, { x: 140 + idx * 130, y: cy + 320 });
+  });
+
+  return {
+    ...network,
+    devices: network.devices.map((d) => ({
+      ...d,
+      position: positions.get(d.id) ?? d.position,
+    })),
+  };
+}
+
 const inputClass =
   "w-full rounded-lg border bg-slate-900 px-2 py-1.5 text-white focus:outline-none";
 
@@ -145,12 +256,14 @@ export function GeneratorForm() {
     setPending(null);
     try {
       const generated = generateTopology(chosen);
+      const shapedNetwork = applyPatternLayout(generated.network, chosen.pattern);
       const stats = generated.stats;
-      setNetwork(name === undefined ? generated.network : { ...generated.network, name });
+
+      setNetwork(name === undefined ? shapedNetwork : { ...shapedNetwork, name });
       setMessage({
         kind: "ok",
         text:
-          `Red generada: ${stats.devices} dispositivos y ${stats.links} enlaces ` +
+          `Red generada (${PATTERN_LABELS[chosen.pattern]}): ${stats.devices} dispositivos y ${stats.links} enlaces ` +
           `(${stats.cycles} ${stats.cycles === 1 ? "ciclo" : "ciclos"}, ${stats.freePorts} puertos libres en switches).`,
       });
     } catch (error) {
@@ -263,7 +376,9 @@ export function GeneratorForm() {
         <select
           id="gen-pattern"
           value={form.pattern}
-          onChange={(e: ChangeEvent<HTMLSelectElement>) => update("pattern", e.target.value as TopologyPattern)}
+          onChange={(e: ChangeEvent<HTMLSelectElement>) =>
+            update("pattern", e.target.value as TopologyPattern)
+          }
           className={`${inputClass} ${borderFor("pattern")}`}
         >
           {(Object.keys(PATTERN_LABELS) as TopologyPattern[]).map((p) => (
@@ -303,7 +418,9 @@ export function GeneratorForm() {
           <select
             id="gen-cost"
             value={form.costMode}
-            onChange={(e: ChangeEvent<HTMLSelectElement>) => update("costMode", e.target.value as CostMode)}
+            onChange={(e: ChangeEvent<HTMLSelectElement>) =>
+              update("costMode", e.target.value as CostMode)
+            }
             className={`${inputClass} border-slate-600 focus:border-cyan-400`}
           >
             <option value="speed">Según la velocidad</option>
@@ -345,10 +462,14 @@ export function GeneratorForm() {
       )}
 
       {pending && (
-        <div role="alertdialog" className="mt-3 rounded-lg border border-amber-500/60 bg-amber-950/50 px-3 py-3 text-sm text-amber-100">
+        <div
+          role="alertdialog"
+          className="mt-3 rounded-lg border border-amber-500/60 bg-amber-950/50 px-3 py-3 text-sm text-amber-100"
+        >
           <p>
-            Se reemplazará la red actual ({currentDevices} {currentDevices === 1 ? "dispositivo" : "dispositivos"}). Lo que no hayas
-            exportado se perderá.
+            Se reemplazará la red actual ({currentDevices}{" "}
+            {currentDevices === 1 ? "dispositivo" : "dispositivos"}). Lo que no hayas exportado se
+            perderá.
           </p>
           <div className="mt-2 flex gap-2">
             <button
@@ -383,7 +504,9 @@ export function GeneratorForm() {
         <p
           role={message.kind === "error" ? "alert" : "status"}
           className={`mt-3 rounded-lg px-3 py-2 text-sm ${
-            message.kind === "error" ? "bg-rose-950 text-rose-300" : "bg-emerald-950 text-emerald-300"
+            message.kind === "error"
+              ? "bg-rose-950 text-rose-300"
+              : "bg-emerald-950 text-emerald-300"
           }`}
         >
           {message.text}
