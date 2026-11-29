@@ -10,6 +10,10 @@ export type SwitchNodeData = {
   isDestination: boolean;
   isRouteNode: boolean;
   isTableRouter: boolean;
+  // Propiedades STP (#48, #49)
+  isRootBridge?: boolean;
+  bridgeId?: string;
+  rootPathCost?: number;
   onRename: (id: string, newLabel: string) => void;
   onDelete: (id: string) => void;
 };
@@ -101,6 +105,8 @@ export function SwitchNode({ id, data, selected }: NodeProps<SwitchFlowNode>) {
 
   const borderClass = selected
     ? "border-cyan-400 ring-2 ring-cyan-400/40"
+    : data.isRootBridge
+    ? "border-emerald-400 ring-2 ring-emerald-400/40"
     : data.isDestination
     ? "border-amber-300 ring-2 ring-amber-300/40"
     : data.isStartNode
@@ -124,7 +130,6 @@ export function SwitchNode({ id, data, selected }: NodeProps<SwitchFlowNode>) {
           : "Doble clic para renombrar · Arrastra desde los puntos para conectar"
       }
     >
-      {/* Conectores (Handles) en los 4 lados para facilitar el cableado visual */}
       <Handle
         type="target"
         position={Position.Top}
@@ -150,7 +155,6 @@ export function SwitchNode({ id, data, selected }: NodeProps<SwitchFlowNode>) {
         className="!h-3 !w-3 !border-2 !border-slate-900 !bg-cyan-400"
       />
 
-      {/* Botón rápido para eliminar el dispositivo */}
       <button
         type="button"
         onClick={(e) => {
@@ -163,7 +167,13 @@ export function SwitchNode({ id, data, selected }: NodeProps<SwitchFlowNode>) {
         ×
       </button>
 
-      {/* Ícono y tipo de dispositivo */}
+      {/* Insignia Root Bridge (#49) */}
+      {data.isRootBridge && (
+        <span className="mb-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold tracking-wider text-emerald-300 ring-1 ring-emerald-400/50">
+          ROOT BRIDGE
+        </span>
+      )}
+
       <div className={`mb-1 flex items-center gap-1.5 ${ICON_COLOR[data.kind] ?? "text-cyan-400"}`}>
         <KindIcon kind={data.kind} />
         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -171,7 +181,6 @@ export function SwitchNode({ id, data, selected }: NodeProps<SwitchFlowNode>) {
         </span>
       </div>
 
-      {/* Etiqueta editable */}
       {editing ? (
         <input
           type="text"
@@ -186,7 +195,16 @@ export function SwitchNode({ id, data, selected }: NodeProps<SwitchFlowNode>) {
         <span className="text-sm font-bold text-slate-100">{data.label}</span>
       )}
 
-      {/* Insignias: origen / destino */}
+      {/* Bridge ID y Root Path Cost (#48, #49) */}
+      {data.bridgeId && (
+        <div className="mt-1 flex flex-col items-center text-[10px] leading-tight text-slate-400">
+          <span className="font-mono">{data.bridgeId}</span>
+          {data.rootPathCost !== undefined && Number.isFinite(data.rootPathCost) && (
+            <span className="text-cyan-300/90">Costo raíz: {data.rootPathCost}</span>
+          )}
+        </div>
+      )}
+
       {data.isStartNode && (
         <span className="mt-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
           {isRouter ? "Origen" : "Nodo inicial"}
