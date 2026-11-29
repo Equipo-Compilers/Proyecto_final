@@ -15,7 +15,12 @@ import {
 } from "../core/algorithms/stp";
 import { loadNetwork, saveNetwork } from "../core/io/storage";
 import type { AlgorithmId, AlgorithmResult, AnalysisMode } from "../core/model/algorithmResult";
-import { createEmptyNetwork, type Network, type Position } from "../core/model/network";
+import {
+  createEmptyNetwork,
+  type ElementStatus,
+  type Network,
+  type Position,
+} from "../core/model/network";
 import {
   addDevice as opAddDevice,
   addLink as opAddLink,
@@ -33,6 +38,27 @@ import { IDLE_PACKET, advanceProgress, type PacketState } from "../core/utils/pa
 import { getRoutePath } from "../core/utils/routing";
 import { validateNetwork } from "../core/validation/validator";
 
+export interface FailureSequenceEvent {
+  id: string;
+  targetType: "device" | "link";
+  targetId: string;
+  status: ElementStatus;
+  atSeconds: number;
+}
+
+export interface FailureComparison {
+  algorithmId: AlgorithmId;
+  previousCost: number;
+  currentCost: number | null;
+  previousLinkIds: string[];
+  currentLinkIds: string[];
+  addedLinkIds: string[];
+  removedLinkIds: string[];
+  wasConnected: boolean;
+  isConnected: boolean | null;
+  message: string | null;
+}
+
 export interface NetworkState {
   network: Network;
   analysisMode: AnalysisMode;
@@ -45,6 +71,22 @@ export interface NetworkState {
   packet: PacketState;
   stepIndex: number | null;
   lastError: string | null;
+  failureComparison: FailureComparison | null;
+
+  // Secuencia automatizada de fallas (#46)
+  failureSequence: FailureSequenceEvent[];
+  failureSequencePlaying: boolean;
+  failureSequenceElapsedMs: number;
+  failureSequenceIndex: number;
+  failureSequenceRepeat: boolean;
+  addFailureSequenceEvent: (event: Omit<FailureSequenceEvent, "id">) => void;
+  removeFailureSequenceEvent: (id: string) => void;
+  clearFailureSequence: () => void;
+  setFailureSequenceRepeat: (repeat: boolean) => void;
+  playFailureSequence: () => void;
+  pauseFailureSequence: () => void;
+  resetFailureSequence: () => void;
+  tickFailureSequence: (elapsedMs: number) => void;
 
   // Estado del protocolo STP (#48 - #52)
   stpSimulation: StpSimulationResult | null;
@@ -67,6 +109,12 @@ export interface NetworkState {
   updateLinkCost: (id: string, cost: number) => string | null;
   setLinkBandwidth: (id: string, bandwidthMbps: number) => string | null;
 
+  // Acciones para simulación de fallas (#40)
+  setDeviceStatus: (id: string, status: ElementStatus) => void;
+  setLinkStatus: (id: string, status: ElementStatus) => void;
+  toggleDeviceStatus: (id: string) => void;
+  toggleLinkStatus: (id: string) => void;
+
   setAnalysisMode: (mode: AnalysisMode) => void;
   selectAlgorithm: (id: AlgorithmId) => void;
   setStartNode: (id: string | null) => void;
@@ -76,6 +124,7 @@ export interface NetworkState {
   updateDevice: (id: string, patch: DeviceProfilePatch) => void;
   runSelectedAlgorithm: () => void;
   clearResult: () => void;
+  clearFailureComparison: () => void;
 
   // Acciones STP (#48 - #52)
   runStpSimulation: () => void;
@@ -112,12 +161,36 @@ export interface DeviceProfilePatch {
 
 const RESET_RESULT = { result: null, stepIndex: null, packet: IDLE_PACKET } as const;
 
+/**
+ * Construye una copia operativa de la red usando únicamente elementos UP.
+ * Un enlace también queda fuera si alguno de sus extremos está DOWN.
+ */
+export function buildEffectiveNetwork(network: Network): Network {
+  const activeDevices = network.devices.filter((device) => device.status === "up");
+  const activeDeviceIds = new Set(activeDevices.map((device) => device.id));
+
+  const activeLinks = network.links.filter(
+    (link) =>
+      link.status === "up" &&
+      activeDeviceIds.has(link.source) &&
+      activeDeviceIds.has(link.target)
+  );
+
+  return {
+    ...network,
+    devices: activeDevices,
+    links: activeLinks,
+  };
+}
+
 function buildStpFromNetwork(
   network: Network,
   timers: StpTimersConfig,
   disabledLinkIds: string[]
 ): StpSimulationResult | null {
-  const switches = network.devices.filter((d) => d.kind === "switch");
+  const switches = network.devices.filter(
+    (d) => d.kind === "switch" && d.status === "up"
+  );
   if (switches.length === 0) return null;
 
   const switchIds = new Set(switches.map((s) => s.id));
@@ -137,7 +210,7 @@ function buildStpFromNetwork(
       source: l.source,
       target: l.target,
       customCost: l.cost,
-      enabled: !disabledSet.has(l.id),
+      enabled: l.status === "up" && !disabledSet.has(l.id),
     }));
 
   return computeStpTopology(stpSwitches, stpLinks, timers);
@@ -171,6 +244,82 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
     return r;
   };
 
+  const recalculateAfterFailure = (previousResult: AlgorithmResult | null) => {
+    const { network, selectedAlgorithmId, startNodeId } = get();
+    if (!previousResult) {
+      set({ ...RESET_RESULT, failureComparison: null, lastError: null });
+      return;
+    }
+
+    const effectiveNetwork = buildEffectiveNetwork(network);
+    const layerNetwork = networkForLayer(
+      effectiveNetwork,
+      ALGORITHMS[selectedAlgorithmId].layer
+    );
+    const problems = validateNetwork(effectiveNetwork);
+
+    try {
+      if (effectiveNetwork.devices.length === 0 || layerNetwork.devices.length === 0 || problems.length > 0) {
+        const message = effectiveNetwork.devices.length === 0
+          ? "No hay dispositivos activos."
+          : layerNetwork.devices.length === 0
+            ? "No hay dispositivos activos compatibles con este algoritmo."
+            : problems[0];
+        set({
+          ...RESET_RESULT,
+          failureComparison: {
+            algorithmId: selectedAlgorithmId,
+            previousCost: previousResult.totalCost,
+            currentCost: null,
+            previousLinkIds: previousResult.selectedLinkIds,
+            currentLinkIds: [],
+            addedLinkIds: [],
+            removedLinkIds: previousResult.selectedLinkIds,
+            wasConnected: previousResult.isConnected,
+            isConnected: null,
+            message,
+          },
+          lastError: message,
+        });
+        return;
+      }
+
+      const effectiveStartNodeId =
+        startNodeId !== null && layerNetwork.devices.some((device) => device.id === startNodeId)
+          ? startNodeId
+          : null;
+      const nextResult = runAlgorithm(
+        selectedAlgorithmId,
+        effectiveNetwork,
+        effectiveStartNodeId === null ? {} : { startNodeId: effectiveStartNodeId }
+      );
+      const oldIds = new Set(previousResult.selectedLinkIds);
+      const newIds = new Set(nextResult.selectedLinkIds);
+
+      set({
+        result: nextResult,
+        stepIndex: null,
+        packet: { ...IDLE_PACKET, speed: get().packet.speed },
+        lastError: null,
+        failureComparison: {
+          algorithmId: selectedAlgorithmId,
+          previousCost: previousResult.totalCost,
+          currentCost: nextResult.totalCost,
+          previousLinkIds: previousResult.selectedLinkIds,
+          currentLinkIds: nextResult.selectedLinkIds,
+          addedLinkIds: nextResult.selectedLinkIds.filter((id) => !oldIds.has(id)),
+          removedLinkIds: previousResult.selectedLinkIds.filter((id) => !newIds.has(id)),
+          wasConnected: previousResult.isConnected,
+          isConnected: nextResult.isConnected,
+          message: null,
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "No se pudo recalcular la red.";
+      set({ ...RESET_RESULT, lastError: message });
+    }
+  };
+
   return {
     network: loadNetwork() ?? createEmptyNetwork(),
     analysisMode: "layer2",
@@ -183,6 +332,12 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
     packet: IDLE_PACKET,
     stepIndex: null,
     lastError: null,
+    failureComparison: null,
+    failureSequence: [],
+    failureSequencePlaying: false,
+    failureSequenceElapsedMs: 0,
+    failureSequenceIndex: 0,
+    failureSequenceRepeat: false,
 
     stpSimulation: null,
     stpTimers: DEFAULT_STP_TIMERS,
@@ -282,6 +437,71 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
       return applyStructural((n) => opUpdateLinkCost(n, id, cost)).error;
     },
 
+    // --- Simulación de fallas (#40) ---
+    setDeviceStatus: (id, status) => {
+      const current = get().network.devices.find((device) => device.id === id);
+      if (!current || current.status === status) return;
+      const previousResult = get().result;
+
+      set((state) => ({
+        network: {
+          ...state.network,
+          devices: state.network.devices.map((device) =>
+            device.id === id ? { ...device, status } : device
+          ),
+        },
+        ...RESET_RESULT,
+        lastError: null,
+        ...(status === "down" && get().startNodeId === id
+          ? { startNodeId: null }
+          : {}),
+        ...(status === "down" && get().destinationId === id
+          ? { destinationId: null }
+          : {}),
+        ...(status === "down" && get().selectedDeviceId === id
+          ? { selectedDeviceId: null }
+          : {}),
+        ...(status === "down" && get().selectedRouterId === id
+          ? { selectedRouterId: null }
+          : {}),
+      }));
+
+      recomputeStpIfActive();
+      recalculateAfterFailure(previousResult);
+    },
+
+    setLinkStatus: (id, status) => {
+      const current = get().network.links.find((link) => link.id === id);
+      if (!current || current.status === status) return;
+      const previousResult = get().result;
+
+      set((state) => ({
+        network: {
+          ...state.network,
+          links: state.network.links.map((link) =>
+            link.id === id ? { ...link, status } : link
+          ),
+        },
+        ...RESET_RESULT,
+        lastError: null,
+      }));
+
+      recomputeStpIfActive();
+      recalculateAfterFailure(previousResult);
+    },
+
+    toggleDeviceStatus: (id) => {
+      const device = get().network.devices.find((item) => item.id === id);
+      if (!device) return;
+      get().setDeviceStatus(id, device.status === "up" ? "down" : "up");
+    },
+
+    toggleLinkStatus: (id) => {
+      const link = get().network.links.find((item) => item.id === id);
+      if (!link) return;
+      get().setLinkStatus(id, link.status === "up" ? "down" : "up");
+    },
+
     setAnalysisMode: (mode) => {
       if (mode === get().analysisMode) return;
       set({
@@ -332,28 +552,50 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
 
     runSelectedAlgorithm: () => {
       const { network, selectedAlgorithmId, startNodeId } = get();
-      if (network.devices.length === 0) {
-        set({ lastError: "Agrega al menos un dispositivo antes de ejecutar un algoritmo." });
-        return;
-      }
-      if (networkForLayer(network, ALGORITHMS[selectedAlgorithmId].layer).devices.length === 0) {
+      const effectiveNetwork = buildEffectiveNetwork(network);
+
+      if (effectiveNetwork.devices.length === 0) {
         set({
           ...RESET_RESULT,
           lastError:
-            "En capa 3 solo participan los routers. Agrega al menos un router o carga un ejemplo de capa 3.",
+            "No hay dispositivos activos. Enciende al menos un dispositivo para ejecutar un algoritmo.",
         });
         return;
       }
-      const problems = validateNetwork(network);
-      if (problems.length > 0) {
-        set({ result: null, stepIndex: null, lastError: problems[0] });
+
+      const layerNetwork = networkForLayer(
+        effectiveNetwork,
+        ALGORITHMS[selectedAlgorithmId].layer
+      );
+
+      if (layerNetwork.devices.length === 0) {
+        set({
+          ...RESET_RESULT,
+          lastError:
+            ALGORITHMS[selectedAlgorithmId].layer === "layer3"
+              ? "En capa 3 solo participan los routers activos. Enciende o agrega al menos un router."
+              : "No hay dispositivos activos compatibles con este algoritmo.",
+        });
         return;
       }
+
+      const problems = validateNetwork(effectiveNetwork);
+      if (problems.length > 0) {
+        set({ ...RESET_RESULT, lastError: problems[0] });
+        return;
+      }
+
+      // Si el nodo inicial fue apagado, el algoritmo seleccionará uno activo.
+      const effectiveStartNodeId =
+        startNodeId !== null && layerNetwork.devices.some((device) => device.id === startNodeId)
+          ? startNodeId
+          : null;
+
       try {
         const result = runAlgorithm(
           selectedAlgorithmId,
-          network,
-          startNodeId === null ? {} : { startNodeId }
+          effectiveNetwork,
+          effectiveStartNodeId === null ? {} : { startNodeId: effectiveStartNodeId }
         );
         set({
           result,
@@ -369,7 +611,98 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
       }
     },
 
-    clearResult: () => set({ ...RESET_RESULT }),
+    clearResult: () => set({ ...RESET_RESULT, failureComparison: null }),
+    clearFailureComparison: () => set({ failureComparison: null }),
+
+    // --- Secuencia automatizada de fallas (#46) ---
+    addFailureSequenceEvent: (event) => {
+      const id =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `failure-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      set((state) => ({
+        failureSequence: [...state.failureSequence, { ...event, id }].sort(
+          (a, b) => a.atSeconds - b.atSeconds
+        ),
+        failureSequencePlaying: false,
+        failureSequenceElapsedMs: 0,
+        failureSequenceIndex: 0,
+      }));
+    },
+
+    removeFailureSequenceEvent: (id) =>
+      set((state) => ({
+        failureSequence: state.failureSequence.filter((event) => event.id !== id),
+        failureSequencePlaying: false,
+        failureSequenceElapsedMs: 0,
+        failureSequenceIndex: 0,
+      })),
+
+    clearFailureSequence: () =>
+      set({
+        failureSequence: [],
+        failureSequencePlaying: false,
+        failureSequenceElapsedMs: 0,
+        failureSequenceIndex: 0,
+      }),
+
+    setFailureSequenceRepeat: (repeat) => set({ failureSequenceRepeat: repeat }),
+
+    playFailureSequence: () => {
+      const { failureSequence } = get();
+      if (failureSequence.length === 0) return;
+      if (get().failureSequenceIndex >= failureSequence.length) {
+        set({ failureSequenceElapsedMs: 0, failureSequenceIndex: 0 });
+      }
+      set({ failureSequencePlaying: true });
+    },
+
+    pauseFailureSequence: () => set({ failureSequencePlaying: false }),
+
+    resetFailureSequence: () =>
+      set({
+        failureSequencePlaying: false,
+        failureSequenceElapsedMs: 0,
+        failureSequenceIndex: 0,
+      }),
+
+    tickFailureSequence: (elapsedMs) => {
+      let state = get();
+      if (!state.failureSequencePlaying || state.failureSequence.length === 0) return;
+
+      let elapsed = state.failureSequenceElapsedMs + Math.max(0, elapsedMs);
+      let index = state.failureSequenceIndex;
+      let guard = 0;
+
+      while (index < state.failureSequence.length && guard < state.failureSequence.length) {
+        const event = state.failureSequence[index];
+        if (event.atSeconds * 1000 > elapsed) break;
+
+        if (event.targetType === "device") {
+          get().setDeviceStatus(event.targetId, event.status);
+        } else {
+          get().setLinkStatus(event.targetId, event.status);
+        }
+        index += 1;
+        guard += 1;
+      }
+
+      state = get();
+      const finished = index >= state.failureSequence.length;
+      if (finished && state.failureSequenceRepeat) {
+        set({
+          failureSequenceElapsedMs: 0,
+          failureSequenceIndex: 0,
+          failureSequencePlaying: true,
+        });
+      } else {
+        set({
+          failureSequenceElapsedMs: elapsed,
+          failureSequenceIndex: index,
+          failureSequencePlaying: finished ? false : state.failureSequencePlaying,
+        });
+      }
+    },
 
     // --- Acciones STP (#48 - #52) ---
     runStpSimulation: () => {
@@ -532,3 +865,4 @@ useNetworkStore.subscribe((state, previous) => {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => saveNetwork(state.network), 300);
 });
+

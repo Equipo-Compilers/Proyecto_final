@@ -1,3 +1,4 @@
+
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import {
   BaseEdge,
@@ -20,6 +21,7 @@ export interface CostEdgeData extends Record<string, unknown> {
   visualState?: LinkVisualState;
   isRoute?: boolean;
   isTraveled?: boolean;
+  isPrimCandidate?: boolean;
   stpSourcePort?: StpEdgePortBadge;
   stpTargetPort?: StpEdgePortBadge;
   onUpdateCost?: (linkId: string, cost: number) => void;
@@ -120,6 +122,7 @@ export function CostEdge({
   const visualState = data?.visualState ?? "neutral";
   const isRoute = Boolean(data?.isRoute);
   const isTraveled = Boolean(data?.isTraveled);
+  const isPrimCandidate = Boolean(data?.isPrimCandidate);
   const stpSource = data?.stpSourcePort;
   const stpTarget = data?.stpTargetPort;
 
@@ -145,39 +148,56 @@ export function CostEdge({
     stpTarget?.role === "BLOCKED" ||
     stpSource?.state === "BLOCKING" ||
     stpTarget?.state === "BLOCKING";
+
   const isStpForwarding =
     hasStp &&
     !isStpBlocked &&
-    (stpSource?.state === "FORWARDING" || stpTarget?.state === "FORWARDING");
-  const isStpTransitioning = hasStp && !isStpBlocked && !isStpForwarding;
+    (stpSource?.state === "FORWARDING" ||
+      stpTarget?.state === "FORWARDING");
+
+  const isStpTransitioning =
+    hasStp && !isStpBlocked && !isStpForwarding;
+
+  // Los estados definitivos tienen prioridad sobre los candidatos.
+  const showPrimCandidate =
+    isPrimCandidate &&
+    visualState === "neutral" &&
+    !isRoute &&
+    !isTraveled &&
+    !isStpBlocked;
 
   const strokeColor = isTraveled
     ? "#fb923c"
     : isRoute
-    ? "#f59e0b"
-    : hasStp
-    ? isStpBlocked
-      ? "#f43f5e"
-      : isStpForwarding
-      ? "#10b981"
-      : "#fbbf24"
-    : STATE_COLOR[visualState];
+      ? "#f59e0b"
+      : hasStp
+        ? isStpBlocked
+          ? "#f43f5e"
+          : isStpForwarding
+            ? "#10b981"
+            : "#fbbf24"
+        : showPrimCandidate
+          ? "#a78bfa"
+          : STATE_COLOR[visualState];
 
   const commit = () => {
     setEditing(false);
     const parsed = Number(draft);
+
     if (!Number.isFinite(parsed) || parsed <= 0) {
       setDraft(String(cost));
       return;
     }
+
     if (parsed !== cost) {
       data?.onUpdateCost?.(id, parsed);
     }
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") commit();
-    else if (e.key === "Escape") {
+    if (e.key === "Enter") {
+      commit();
+    } else if (e.key === "Escape") {
       setDraft(String(cost));
       setEditing(false);
     }
@@ -203,18 +223,24 @@ export function CostEdge({
           strokeWidth: isTraveled
             ? 5
             : isRoute
-            ? 4.5
-            : isStpForwarding || visualState === "selected"
-            ? 3.5
-            : selected
-            ? 3
-            : 2.2,
+              ? 4.5
+              : showPrimCandidate
+                ? 3.5
+                : isStpForwarding || visualState === "selected"
+                  ? 3.5
+                  : selected
+                    ? 3
+                    : 2.2,
           strokeDasharray:
-            !isRoute && !isTraveled && (isStpBlocked || visualState === "discarded")
-              ? "6 4"
-              : isStpTransitioning
-              ? "8 4"
-              : undefined,
+            showPrimCandidate
+              ? "5 5"
+              : !isRoute &&
+                  !isTraveled &&
+                  (isStpBlocked || visualState === "discarded")
+                ? "6 4"
+                : isStpTransitioning
+                  ? "8 4"
+                  : undefined,
         }}
       />
 
@@ -268,20 +294,31 @@ export function CostEdge({
             <button
               type="button"
               onClick={() => setEditing(true)}
-              title="Clic para editar costo"
+              title={
+                showPrimCandidate
+                  ? "Enlace candidato que Prim está evaluando · Clic para editar costo"
+                  : "Clic para editar costo"
+              }
               className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${
                 isTraveled
                   ? "border-orange-400 bg-orange-950 text-orange-200"
                   : isRoute
-                  ? "border-amber-400 bg-amber-950 text-amber-200"
-                  : selected
-                  ? "border-cyan-400 bg-slate-800 text-cyan-300"
-                  : "border-slate-600 bg-slate-900 text-slate-200 hover:border-cyan-400"
+                    ? "border-amber-400 bg-amber-950 text-amber-200"
+                    : showPrimCandidate
+                      ? "border-violet-400 bg-violet-950 text-violet-200"
+                      : visualState === "selected"
+                        ? "border-emerald-500 bg-emerald-950 text-emerald-200"
+                        : visualState === "discarded"
+                          ? "border-rose-500 bg-rose-950 text-rose-200"
+                          : selected
+                            ? "border-cyan-400 bg-slate-800 text-cyan-300"
+                            : "border-slate-600 bg-slate-900 text-slate-200 hover:border-cyan-400"
               }`}
             >
               {cost}
             </button>
           )}
+
           {selected && !editing && data?.onDelete && (
             <button
               type="button"
