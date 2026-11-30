@@ -7,6 +7,7 @@ import {
   type Network,
 } from "../model/network";
 import { validateNetwork } from "../validation/validator";
+import { sanitizeDeviceVendorFields, sanitizeLinkSpeed } from "../vendors/validation";
 
 export type ParseResult =
   | { ok: true; network: Network }
@@ -88,12 +89,20 @@ export function parseNetworkObject(value: unknown): ParseResult {
       position = { x: p.x, y: p.y };
     }
 
+    // Fase 6: marca, modelo, prioridad STP y MAC (lo inválido se rechaza con mensaje)
+    const vendorFields = sanitizeDeviceVendorFields(raw, where);
+    if (vendorFields.problems.length > 0) {
+      errors.push(...vendorFields.problems);
+      return;
+    }
+
     devices.push({
       id: raw.id,
       kind: raw.kind ?? "switch",
       label: typeof raw.label === "string" && raw.label.trim() !== "" ? raw.label : raw.id,
       position,
       status: raw.status ?? "up",
+      ...vendorFields.fields,
     });
   });
 
@@ -119,12 +128,18 @@ export function parseNetworkObject(value: unknown): ParseResult {
       errors.push(`${where}: «status» debe ser "up" o "down"`);
       return;
     }
+    const speed = sanitizeLinkSpeed(raw, where);
+    if (speed.problems.length > 0) {
+      errors.push(...speed.problems);
+      return;
+    }
     links.push({
       id: raw.id,
       source: raw.source,
       target: raw.target,
       cost: raw.cost,
       status: raw.status ?? "up",
+      ...speed.fields,
     });
   });
 

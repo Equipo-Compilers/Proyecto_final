@@ -33,8 +33,11 @@ interface Props<D extends PanelDevice, L extends LinkLike> {
   device: D;
   devices: D[];
   links: L[];
-  onChange: (id: string, patch: { vendor: VendorId; model: string; stpPriority: undefined }) => void;
+  /** Conectar con la acción del store, p. ej. (id, patch) => updateDevice(id, patch). */
+  onChange: (id: string, patch: { vendor: VendorId; model: string; stpPriority: number | undefined }) => void;
+  /** Resultado de la Fase 4 (opcional hasta que exista). */
   stp?: StpView;
+  /** Resultado de la Fase 2 (opcional hasta que exista). */
   routes?: RouteEntry[];
 }
 
@@ -42,6 +45,11 @@ export function DevicePanel<D extends PanelDevice, L extends LinkLike>({
   device, devices, links, onChange, stp, routes,
 }: Props<D, L>) {
   const [tab, setTab] = useState<Tab>('params');
+
+  // Solo switches y routers tienen marca/modelo; PCs, servidores y AP no.
+  if (device.kind !== 'switch' && device.kind !== 'router') {
+    return <p className="text-sm text-slate-400">Este tipo de dispositivo no usa perfil de fabricante.</p>;
+  }
   const profile = resolveProfile(device);
 
   const input = buildCiscoInput(device, devices, links);

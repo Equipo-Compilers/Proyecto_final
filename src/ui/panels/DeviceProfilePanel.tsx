@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { normalizeBridgePriority, normalizeMacAddress } from "../../core/algorithms/stp";
-import { useNetworkStore } from "../../store/networkStore";
+import { runAlgorithm } from "../../core/algorithms/registry";
+import { buildRouteEntries } from "../../core/vendors/routeAdapter";
+import { buildStpInputs, buildStpView, effectiveMac } from "../../core/vendors/stpAdapter";
+import { buildEffectiveNetwork, useNetworkStore } from "../../store/networkStore";
 import { DevicePanel } from "../vendor/DevicePanel";
 
 const PRIORITY_OPTIONS = Array.from({ length: 16 }, (_, i) => i * 4096);
@@ -39,13 +42,14 @@ export function DeviceProfilePanel() {
   const setStpClockSpeed = useNetworkStore((s) => s.setStpClockSpeed);
 
   const selected = devices.find((d) => d.id === selectedDeviceId);
-  const selectedIndex = devices.findIndex((d) => d.id === selectedDeviceId);
+  // Posición entre los switches: misma regla de MAC de respaldo que usa el store.
+  const switchIndex = Math.max(
+    0,
+    devices.filter((d) => d.kind === "switch").findIndex((d) => d.id === selectedDeviceId)
+  );
 
   const currentPriority = normalizeBridgePriority(selected?.stpPriority);
-  const currentMac = normalizeMacAddress(
-    (selected as { macAddress?: string } | undefined)?.macAddress,
-    selectedIndex >= 0 ? selectedIndex + 1 : 1
-  );
+  const currentMac = effectiveMac(devices, selected?.id);
 
   const [macDraft, setMacDraft] = useState(currentMac);
   const [macError, setMacError] = useState<string | null>(null);
@@ -61,6 +65,49 @@ export function DeviceProfilePanel() {
 
   const rootSwitch = stpSimulation ? stpSimulation.switches[stpSimulation.rootSwitchId] : null;
 
+  // Datos reales para la pestaña Verificación (show spanning-tree).
+  const stpView = useMemo(
+    () =>
+      selected && stpSimulation && selected.kind === "switch"
+        ? buildStpView(stpSimulation, selected, devices, links) ?? undefined
+        : undefined,
+    [selected, stpSimulation, devices, links]
+  );
+  // Tabla de rutas para `show ip route` (solo routers). Con Dijkstra o Bellman-Ford se calcula
+  // desde ESTE router; en capa 2 (Prim/Kruskal) no corre ningún protocolo y solo salen las conectadas.
+  const network = useNetworkStore((s) => s.network);
+  const result = useNetworkStore((s) => s.result);
+  const selectedAlgorithmId = useNetworkStore((s) => s.selectedAlgorithmId);
+  const routes = useMemo(() => {
+    if (!selected || selected.kind !== "router") return undefined;
+    const algorithm =
+      selectedAlgorithmId === "dijkstra" || selectedAlgorithmId === "bellmanFord"
+        ? selectedAlgorithmId
+        : null;
+    if (algorithm === null) return buildRouteEntries(selected.id, devices, links, undefined);
+
+    let routing =
+      result?.algorithmId === algorithm && result.routing?.sourceId === selected.id
+        ? result.routing
+        : undefined;
+    if (!routing) {
+      try {
+        routing = runAlgorithm(algorithm, buildEffectiveNetwork(network), {
+          startNodeId: selected.id,
+        }).routing;
+      } catch {
+        routing = undefined;
+      }
+    }
+    return buildRouteEntries(selected.id, devices, links, routing, algorithm);
+  }, [selected, selectedAlgorithmId, result, network, devices, links]);
+
+  // ¿Algún costo o prioridad salió de un dato de fabricante sin verificar?
+  const vendorDataPending = useMemo(
+    () => buildStpInputs(devices, links, disabledLinkIds).usedPendingData,
+    [devices, links, disabledLinkIds]
+  );
+
   const handleMacChange = (value: string) => {
     setMacDraft(value);
     const trimmed = value.trim();
@@ -73,7 +120,7 @@ export function DeviceProfilePanel() {
 
   const commitMac = () => {
     if (!selected) return;
-    const normalized = normalizeMacAddress(macDraft, selectedIndex + 1);
+    const normalized = normalizeMacAddress(macDraft, switchIndex + 1);
     setMacDraft(normalized);
     setMacError(null);
     updateDevice(selected.id, { macAddress: normalized });
@@ -92,6 +139,8 @@ export function DeviceProfilePanel() {
               device={selected}
               devices={devices}
               links={links}
+              stp={stpView}
+              routes={routes}
               onChange={(id, patch) => updateDevice(id, patch)}
             />
 
@@ -184,7 +233,7 @@ export function DeviceProfilePanel() {
                           </div>
                           <select
                             aria-label={`Velocidad enlace hacia ${peerLabel}`}
-                            value={BANDWIDTH_OPTIONS.find((b) => b.cost === link.cost)?.mbps ?? ""}
+                            value={link.speedMbps ?? BANDWIDTH_OPTIONS.find((b) => b.cost === link.cost)?.mbps ?? ""}
                             onChange={(e) => {
                               const mbps = Number(e.target.value);
                               if (mbps > 0) setLinkBandwidth(link.id, mbps);
@@ -252,6 +301,30 @@ export function DeviceProfilePanel() {
             </button>
           )}
         </div>
+
+        {stpSimulation && stpSimulation.partitionCount > 1 && (
+          <p
+            role="status"
+            className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200"
+          >
+            La red está partida en {stpSimulation.partitionCount} grupos aislados. Cada grupo elige su
+            propio Root Bridge:{" "}
+            {stpSimulation.rootSwitchIds
+              .map((id) => stpSimulation.switches[id]?.label ?? id)
+              .join(", ")}
+            .
+          </p>
+        )}
+
+        {stpSimulation && vendorDataPending && (
+          <p
+            role="status"
+            className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200"
+          >
+            Algunos costos o prioridades usan datos de fabricante sin verificar (revisa los avisos
+            del perfil). El resultado es una aproximación.
+          </p>
+        )}
 
         {stpFailoverEstimates.length > 0 && (
           <div className="mt-3 space-y-2 rounded-lg border border-amber-500/40 bg-amber-950/25 p-2.5">

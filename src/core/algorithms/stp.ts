@@ -50,7 +50,14 @@ export interface StpTimersConfig {
 
 export interface StpSimulationResult {
   rootBridgeId: string;
+  /** Root Bridge global: el de menor Bridge ID de toda la red. */
   rootSwitchId: string;
+  /** Un root por cada grupo de switches conectados entre sí (más de uno si la red está partida). */
+  rootSwitchIds: string[];
+  /** Para cada switch, el id del root de SU grupo. */
+  rootBySwitch: Record<string, string>;
+  /** Cantidad de grupos aislados (1 = red conectada). */
+  partitionCount: number;
   switches: Record<string, StpSwitchResult>;
   portsByEdge: Record<string, { source: StpPortInfo; target: StpPortInfo }>;
   activeEdgeIds: string[];
@@ -126,6 +133,9 @@ export function computeStpTopology(
     return {
       rootBridgeId: '',
       rootSwitchId: '',
+      rootSwitchIds: [],
+      rootBySwitch: {},
+      partitionCount: 0,
       switches: {},
       portsByEdge: {},
       activeEdgeIds: [],
@@ -168,13 +178,38 @@ export function computeStpTopology(
     adj.get(link.target)!.push({ link, neighborId: link.source, cost });
   }
 
+  // 3b. Un Root Bridge por grupo de switches conectados (si la red está partida,
+  //     cada parte elige el suyo, como haría STP real en cada dominio).
+  const rootBySwitch: Record<string, string> = {};
+  const rootIds = new Set<string>();
+  const seen = new Set<string>();
+  for (const start of normalizedSwitches) {
+    if (seen.has(start.id)) continue;
+    const group: typeof normalizedSwitches = [];
+    const queue = [start.id];
+    seen.add(start.id);
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      group.push(switchMap.get(id)!);
+      for (const { neighborId } of adj.get(id)!) {
+        if (!seen.has(neighborId)) {
+          seen.add(neighborId);
+          queue.push(neighborId);
+        }
+      }
+    }
+    const groupRoot = [...group].sort(compareBridgeId)[0];
+    rootIds.add(groupRoot.id);
+    for (const sw of group) rootBySwitch[sw.id] = groupRoot.id;
+  }
+
   // 4. Camino más corto hacia Root Bridge (Dijkstra determinista por BID)
   const rootPathCost = new Map<string, number>();
   const bestParentEdge = new Map<string, { edgeId: string; parentId: string }>();
   const visited = new Set<string>();
 
   normalizedSwitches.forEach((s) => rootPathCost.set(s.id, Infinity));
-  rootPathCost.set(rootSwitch.id, 0);
+  for (const id of rootIds) rootPathCost.set(id, 0);
 
   while (visited.size < normalizedSwitches.length) {
     let currentId: string | null = null;
@@ -218,7 +253,7 @@ export function computeStpTopology(
   // 5. Asignación de roles RP, DP y BLK (#50)
   const switchesResult: Record<string, StpSwitchResult> = {};
   for (const sw of normalizedSwitches) {
-    const isRoot = sw.id === rootSwitch.id;
+    const isRoot = rootIds.has(sw.id);
     switchesResult[sw.id] = {
       switchId: sw.id,
       label: sw.label,
@@ -328,6 +363,9 @@ export function computeStpTopology(
   return {
     rootBridgeId: rootSwitch.bridgeId,
     rootSwitchId: rootSwitch.id,
+    rootSwitchIds: [...rootIds],
+    rootBySwitch,
+    partitionCount: rootIds.size,
     switches: switchesResult,
     portsByEdge,
     activeEdgeIds,

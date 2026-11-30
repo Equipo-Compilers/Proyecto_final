@@ -1,3 +1,8 @@
+// src/ui/vendor/VendorSelector.tsx
+// F6-4 · Selector de marca y modelo para el panel de un dispositivo.
+// No lee el store: recibe el dispositivo y avisa cambios con `onChange`.
+// Conexión sugerida:
+//   <VendorSelector device={d} onChange={(patch) => updateDevice(d.id, patch)} />
 import {
   GENERIC_PROFILE_ID,
   VENDOR_LABELS,
@@ -20,7 +25,8 @@ export interface VendorSelectorDevice {
 
 interface Props {
   device: VendorSelectorDevice;
-  onChange: (patch: { vendor: VendorId; model: string; stpPriority: undefined }) => void;
+  /** Parche para `Device`. Al cambiar de marca se limpia `stpPriority` para heredar el del perfil. */
+  onChange: (patch: { vendor: VendorId; model: string; stpPriority: number | undefined }) => void;
 }
 
 const STATUS_STYLE: Record<Sourced<unknown>['status'], string> = {
@@ -60,6 +66,7 @@ function Row<T>({ label, field, render }: { label: string; field: Sourced<T>; re
 export function VendorSelector({ device, onChange }: Props) {
   const profile = resolveProfile(device);
   const vendor: VendorId = (getProfileById(device.model)?.vendor ?? 'generic') as VendorId;
+  // Solo switches y routers tienen perfil; PCs, servidores y AP no.
   const kind: ProfileKind | null = device.kind === 'switch' ? 'switch' : device.kind === 'router' ? 'router' : null;
 
   if (!kind) {
@@ -69,9 +76,15 @@ export function VendorSelector({ device, onChange }: Props) {
   const models = vendor === 'generic' ? [] : listProfiles(vendor, kind);
   const pending = pendingFields(profile);
 
+  // Al cambiar de marca/modelo se manda la prioridad por defecto del NUEVO perfil como número
+  // (no `undefined`), para que el store recalcule el STP en el acto. En routers no aplica.
+  const defaultPriority = (id: string): number | undefined =>
+    kind === 'switch' ? getProfileById(id)?.stp.defaultPriority.value : undefined;
+
   const pickVendor = (v: VendorId) => {
     const first = v === 'generic' ? undefined : listProfiles(v, kind)[0];
-    onChange({ vendor: v, model: first?.id ?? GENERIC_PROFILE_ID, stpPriority: undefined });
+    const id = first?.id ?? GENERIC_PROFILE_ID;
+    onChange({ vendor: v, model: id, stpPriority: defaultPriority(id) });
   };
 
   return (
@@ -95,7 +108,7 @@ export function VendorSelector({ device, onChange }: Props) {
             className="mt-1 w-full rounded border border-slate-600 bg-slate-800 px-2 py-1.5 text-slate-100 disabled:bg-slate-900 disabled:text-slate-400"
             value={device.model ?? GENERIC_PROFILE_ID}
             disabled={vendor === 'generic'}
-            onChange={(e) => onChange({ vendor, model: e.target.value, stpPriority: undefined })}
+            onChange={(e) => onChange({ vendor, model: e.target.value, stpPriority: defaultPriority(e.target.value) })}
           >
             {vendor === 'generic' && <option value={GENERIC_PROFILE_ID}>{profile.model}</option>}
             {models.map((m) => (
