@@ -92,7 +92,7 @@ const STATE: Record<string, StpPortView['state'] | undefined> = {
 export function buildStpView(
   sim: StpSimulationResult,
   device: StpAdapterDevice,
-  devices: StpAdapterDevice[],
+  _devices: StpAdapterDevice[], // no se usa; se conserva para no cambiar las llamadas existentes
   links: StpAdapterLink[],
   vlan = 1,
 ): StpView | null {
