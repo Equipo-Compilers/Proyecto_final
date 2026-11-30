@@ -32,6 +32,8 @@ export interface Device {
   vendor?: string;
   model?: string;
   stpPriority?: number;
+  /** Formato AA:BB:CC:DD:EE:FF. Desempata la elección de Root Bridge. */
+  macAddress?: string;
 }
 
 export interface Link {

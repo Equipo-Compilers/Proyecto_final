@@ -1,3 +1,6 @@
+// src/core/vendors/terminal.ts
+// F6-8 · Mini-terminal: pocos comandos, con formato Cisco. NO es una consola
+// completa. La salida se calcula con datos que entrega la simulación.
 import type { VendorProfile } from './types';
 
 export type PortRole = 'root' | 'designated' | 'alternate' | 'backup';
@@ -5,6 +8,7 @@ export type PortState = 'forwarding' | 'blocking' | 'learning' | 'listening';
 
 export interface StpPortView {
   interfaceName: string;
+  /** Número de puerto para la columna Prio.Nbr (128.N). */
   portNumber: number;
   role: PortRole;
   state: PortState;
@@ -13,7 +17,9 @@ export interface StpPortView {
 }
 
 export interface BridgeId {
+  /** Prioridad base (sin sumar el VLAN). */
   priority: number;
+  /** Formato "0001.0001.0001" o cualquier texto; se muestra tal cual. */
   mac: string;
 }
 
@@ -22,6 +28,7 @@ export interface StpView {
   protocol: 'stp' | 'rstp' | 'mstp' | 'pvst' | 'rpvst';
   rootBridge: BridgeId;
   bridge: BridgeId;
+  /** Costo acumulado hacia la raíz (0 si este switch es la raíz). */
   rootCost: number;
   ports: StpPortView[];
 }
@@ -32,6 +39,7 @@ export interface RouteEntry {
   maskBits: number;
   nextHop?: string;
   interfaceName: string;
+  /** Distancia administrativa y métrica, para el campo [AD/métrica]. */
   ad?: number;
   metric?: number;
 }
@@ -40,6 +48,7 @@ export interface TerminalContext {
   profile: VendorProfile;
   stp?: StpView;
   routes?: RouteEntry[];
+  /** Texto de `generateCiscoConfig`, para `show running-config`. */
   runningConfig?: string;
 }
 
@@ -54,6 +63,7 @@ const PROTOCOL_LABEL: Record<StpView['protocol'], string> = {
   stp: 'ieee', pvst: 'ieee', rstp: 'rstp', rpvst: 'rstp', mstp: 'mstp',
 };
 
+/** GigabitEthernet0/1 → Gi0/1 */
 export function shortInterfaceName(name: string): string {
   return name
     .replace('TenGigabitEthernet', 'Te')
@@ -77,7 +87,7 @@ export function showSpanningTree(stp: StpView): string {
   const lines: string[] = [
     `VLAN${String(stp.vlan).padStart(4, '0')}`,
     `  Spanning tree enabled protocol ${PROTOCOL_LABEL[stp.protocol]}`,
-    ...bridgeLines('Root ID  ', stp.rootBridge, stp.vlan, stp.protocol),
+    ...bridgeLines('Root ID   ', stp.rootBridge, stp.vlan, stp.protocol),
   ];
   if (isRoot) {
     lines.push('             This bridge is the root');
@@ -86,7 +96,7 @@ export function showSpanningTree(stp: StpView): string {
     if (rootPort) lines.push(`             Port        ${rootPort.portNumber} (${rootPort.interfaceName})`);
   }
   lines.push(timers, '');
-  lines.push(...bridgeLines('Bridge ID', stp.bridge, stp.vlan, stp.protocol));
+  lines.push(...bridgeLines('Bridge ID ', stp.bridge, stp.vlan, stp.protocol));
   lines.push(timers, '             Aging Time  300 sec', '');
   lines.push('Interface           Role Sts Cost      Prio.Nbr Type');
   lines.push('------------------- ---- --- --------- -------- --------------------------------');
@@ -145,6 +155,7 @@ const COMMANDS: { words: string[]; run: (c: TerminalContext) => TerminalResult }
 
 const HELP = ['Comandos disponibles:', ...COMMANDS.map((c) => `  ${c.words.join(' ')}`), '  help'].join('\n');
 
+/** Un token coincide con una palabra si es prefijo de ella (mín. 2 letras): "sh span" → "show spanning-tree". */
 const matches = (token: string, word: string): boolean => token.length >= 2 && word.startsWith(token);
 
 export function runCommand(input: string, ctx: TerminalContext): TerminalResult {

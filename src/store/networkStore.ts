@@ -37,6 +37,7 @@ import { layoutNetwork } from "../core/utils/layout";
 import { IDLE_PACKET, advanceProgress, type PacketState } from "../core/utils/packetAnimation";
 import { getRoutePath } from "../core/utils/routing";
 import { validateNetwork } from "../core/validation/validator";
+import { buildStpInputs } from "../core/vendors/stpAdapter";
 
 export interface FailureSequenceEvent {
   id: string;
@@ -188,32 +189,11 @@ function buildStpFromNetwork(
   timers: StpTimersConfig,
   disabledLinkIds: string[]
 ): StpSimulationResult | null {
-  const switches = network.devices.filter(
-    (d) => d.kind === "switch" && d.status === "up"
-  );
-  if (switches.length === 0) return null;
-
-  const switchIds = new Set(switches.map((s) => s.id));
-  const disabledSet = new Set(disabledLinkIds);
-
-  const stpSwitches = switches.map((sw, idx) => ({
-    id: sw.id,
-    label: sw.label,
-    bridgePriority: normalizeBridgePriority(sw.stpPriority),
-    macAddress: normalizeMacAddress((sw as { macAddress?: string }).macAddress, idx + 1),
-  }));
-
-  const stpLinks = network.links
-    .filter((l) => switchIds.has(l.source) && switchIds.has(l.target))
-    .map((l) => ({
-      id: l.id,
-      source: l.source,
-      target: l.target,
-      customCost: l.cost,
-      enabled: l.status === "up" && !disabledSet.has(l.id),
-    }));
-
-  return computeStpTopology(stpSwitches, stpLinks, timers);
+  // El adaptador aplica el perfil de cada switch: costo de puerto por marca/velocidad
+  // y prioridad por defecto del perfil (fase 6).
+  const inputs = buildStpInputs(network.devices, network.links, disabledLinkIds);
+  if (inputs.switches.length === 0) return null;
+  return computeStpTopology(inputs.switches, inputs.links, timers);
 }
 
 export const useNetworkStore = create<NetworkState>()((set, get) => {
@@ -389,7 +369,7 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
                     ...d,
                     stpPriority: d.stpPriority ?? 32768,
                     macAddress:
-                      (d as { macAddress?: string }).macAddress ??
+                      d.macAddress ??
                       normalizeMacAddress(undefined, count),
                   }
                 : d
@@ -434,7 +414,18 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
 
     setLinkBandwidth: (id, bandwidthMbps) => {
       const cost = getStpPortCost(bandwidthMbps);
-      return applyStructural((n) => opUpdateLinkCost(n, id, cost)).error;
+      const error = applyStructural((n) => opUpdateLinkCost(n, id, cost)).error;
+      if (error === null) {
+        // Guarda la velocidad: el STP calcula el costo según la marca de los switches (fase 6).
+        set((s) => ({
+          network: {
+            ...s.network,
+            links: s.network.links.map((l) => (l.id === id ? { ...l, speedMbps: bandwidthMbps } : l)),
+          },
+        }));
+        recomputeStpIfActive();
+      }
+      return error;
     },
 
     // --- Simulación de fallas (#40) ---
@@ -545,7 +536,13 @@ export const useNetworkStore = create<NetworkState>()((set, get) => {
         },
       }));
 
-      if (patch.stpPriority !== undefined || patch.macAddress !== undefined) {
+      // Cambiar marca o modelo también cambia costos y prioridad por defecto del STP.
+      if (
+        patch.stpPriority !== undefined ||
+        patch.macAddress !== undefined ||
+        patch.vendor !== undefined ||
+        patch.model !== undefined
+      ) {
         recomputeStpIfActive();
       }
     },
